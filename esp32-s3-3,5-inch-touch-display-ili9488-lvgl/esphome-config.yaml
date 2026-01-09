@@ -1,0 +1,194 @@
+# Helpful resources:
+# - https://www.reddit.com/r/Esphome/comments/1g2ok1f/comment/lrv8073/?utm_source=share&utm_medium=web3x&utm_name=web3xcss&utm_term=1&utm_content=share_button
+# - https://community.home-assistant.io/t/display-wifi-icon-based-on-wifi-connection/356482/17$0
+# - https://esphome.io/components/display/ili9xxx.html
+
+esphome:
+  name: esp32-s3-display-ili9488
+  friendly_name: esp32-s3-display-ili9488
+  platformio_options:
+    build_flags: "-DBOARD_HAS_PSRAM"  
+    board_build.arduino.memory_type: qio_opi
+    board_build.flash_size: 16MB  # overwrite 8MB with 16MB (board is "ESP32-S3-N16R8", i.e., 16MB flash, 8MB PSRAM)
+
+esp32:
+  # WROOM-1-N16R8 ESP32-S3-DevKitC-1 / 16MB flash and 8MB PSRAM / Use Factory BIN and ESPTool when flashing first time (should be able to OTA after that)
+  # Note: The esp32-s3-devkitc-1 board does not have PSRAM defined. That's why we define it here (overwrite).
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: "YOUR_API_ENCRYPTION_KEY_HERE"
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  domain: ".lan"
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "${friendly_name} Setup Hotspot"
+
+captive_portal:
+
+# Define a PWM output on the ESP32
+output:
+  - platform: ledc
+    pin: GPIO13  # to "BL" pin (at display side)
+    id: backlight_pwm
+
+# Define a monochromatic, dimmable light for the backlight
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    name: "Display Backlight"
+    id: back_light
+    restore_mode: ALWAYS_ON
+
+spi:
+  clk_pin: GPIO12  # to "SCK" pin
+  mosi_pin: GPIO11  # to "SDI" pin
+  interface: hardware
+
+display: # "VDD" pin at display to "3V3" pin at ESP32-S3, GND to GND
+  - platform: ili9xxx  # (SDO (yellow cable) is not connected)
+    model: ILI9488
+    cs_pin: GPIO5  # to "CS" pin
+    dc_pin: GPIO19  # to "D/C" pin (5th from top "J1")
+    reset_pin: GPIO21  # to "RST" pin
+    invert_colors: true
+    show_test_card: false
+    transform:  # rotation around 90 deg. in hardware
+      swap_xy: true
+      mirror_x: true
+#    rotation: 90  # rotation in software
+    color_palette: 8BIT  # or NONE but both look the same
+    dimensions:
+      height: 480
+      width: 320
+    data_rate: 40Mhz  # maximum possible: 40Mhz
+#    auto_clear_enabled: false  # required/recommended for LVGL, see below
+#    update_interval: never  # dito (comment lambda below if using this)
+    lambda: |-
+      it.fill(Color::BLACK);  // clear display
+      //it.printf(0, 0, id(main_font), Color::WHITE, "WiFi: %.0f%% (%.1f dBm)", id(wifi_signal_percent_id).state, id(wifi_signal_db_id).state);
+      it.printf(0, 160, id(main_font), Color::WHITE, "Uptime: %s", id(uptime_id).state.c_str());
+      it.printf(0, 200, id(main_font), Color::WHITE, "SSID: %s", id(wifi_ssid).state.c_str());
+      
+
+      float wifi_percent = id(wifi_signal_percent_id).state;
+      Color color = Color(255, 0, 0);  // Rot als Standard
+      if (wifi_percent > 75) {
+        color = Color(0, 255, 0);      // Grün
+      } else if (wifi_percent > 40) {
+        color = Color(255, 255, 0);    // Gelb
+      }
+
+      int x = 480 - 20 - 35;
+      int y = 50;
+      int bar_width = 10;
+      int bar_spacing = 5;
+
+      // 1. Balken (kleinster)
+      if (wifi_percent > 20)
+        it.filled_rectangle(x, y, bar_width, 5, color);
+      
+      // 2. Balken
+      if (wifi_percent > 40)
+        it.filled_rectangle(x, y - 10, bar_width, 10, color);
+      
+      // 3. Balken
+      if (wifi_percent > 60)
+        it.filled_rectangle(x, y - 25, bar_width, 15, color);
+      
+      // 4. Balken (höchster)
+      if (wifi_percent > 80)
+        it.filled_rectangle(x, y - 45, bar_width, 20, color);
+
+      // Prozentzahl daneben
+      it.printf(x + 20, y - 45, id(header_font), color, "%.0f%%", wifi_percent);
+
+# Working as well:
+# lvgl:
+
+# TODO: connect touchscreen?
+
+font:
+  - file: "fonts/Roboto-Regular.ttf"
+    id: main_font
+    size: 30
+    bpp: 8  # for anti-aliasing
+  - file: "fonts/Roboto-Regular.ttf"
+    id: header_font
+    size: 15
+    bpp: 8
+
+web_server:
+  local: false # allow JS to work without Internet access? Requires more memory.
+  version: 3
+
+text_sensor:
+  - platform: debug
+    device:
+      name: "Device Info"
+    reset_reason:
+      name: "Reset Reason"
+  - platform: wifi_info
+    ip_address:
+      name: "IP address"
+    ssid:
+      name: "SSID"
+      id: wifi_ssid
+  - platform: uptime
+    name: "Uptime"
+    id: uptime_id
+    update_interval: 500ms
+    format:
+      separator: " "
+
+debug:
+    update_interval: 5s
+
+sensor:
+  - platform: debug
+    free:
+      name: "Heap Free"
+    block:
+      name: "Heap Max Block"
+    loop_time:
+      name: "Loop Time"
+  - platform: wifi_signal # Reports the WiFi signal strength/RSSI in dB
+    name: "WiFi Signal dB"
+    id: wifi_signal_db_id
+    update_interval: 1s
+    entity_category: "diagnostic"
+    internal: true
+  - platform: copy # Reports the WiFi signal strength in %
+    source_id: wifi_signal_db_id
+    name: "WiFi Signal Percent"
+    filters:
+      - lambda: return min(max(2 * (x + 100.0), 0.0), 100.0);
+    id: wifi_signal_percent_id
+    unit_of_measurement: "%"
+    entity_category: "diagnostic"
+    device_class: ""
+
+button:
+  - platform: restart
+    name: "Restart"
+  - platform: factory_reset
+    name: "Restart with factory defaults"
